@@ -2,11 +2,11 @@ package lab.ds.logstore;
 
 import java.io.Closeable;
 import java.io.IOException;
+import java.text.MessageFormat;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
@@ -115,25 +115,87 @@ public final class AppendOnlyLogStoreClient implements LogStoreClient, Closeable
 
     @Override
     public void put(IdempotencyKey idempotencyKey, String key, String value) throws RetryableStoreException {
-        if (idempotencyKey == null || idempotencyKey.key() == null ||
-                idempotencyKey.key().isBlank()) {
-            throw new IllegalArgumentException("idempotencyKey cannot be null.");
+        doQuorumOperation(newCallablePutFactory(idempotencyKey, key, value));
+    }
+
+    @Override
+    public String get(String key) throws IOException {
+        if (key == null || key.isBlank()) {
+            throw new IllegalArgumentException("key cannot be blank.");
+        }
+
+        List<Future<String>> quorumResults = doQuorumOperation(newCallableGetFactory(key));
+
+        return quorumResults.stream()
+                .filter(f -> f.state().equals(Future.State.SUCCESS))
+                .findAny()
+                .get().resultNow();
+    }
+
+    @Override
+    public void close() throws IOException {
+        quorumExecutorService.shutdown();
+
+        try {
+            if (!quorumExecutorService.awaitTermination(QUORUM_TIMOUT_NANOS, TimeUnit.NANOSECONDS)) {
+                logger.warn("Node tasks were still running even after await; interrupting");
+                quorumExecutorService.shutdownNow();
+            }
+        } catch (InterruptedException e) {
+            quorumExecutorService.shutdownNow();
+            Thread.currentThread().interrupt();
+        }
+
+        nodes.forEach(store -> {
+            try {
+                store.close();
+            } catch (IOException e) {
+                logger.error("An error occurred while closing the store: " + e.getMessage(), e);
+            }
+        });
+    }
+
+    boolean allCircuitsInState(ResilientNode.State state) {
+        for (ResilientNode node : nodes) {
+            if (!node.getCircuitState().equals(state)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    void internalWaitUntilStateSwitchThreshold() {
+        nodes.forEach(node -> node.internalTickLastTrippedBackwardsBy(9));
+    }
+
+    private <T> List<Future<T>> doQuorumOperation(StoreCallableFactory<T> factory) throws RetryableStoreException {
+        IdempotencyKey idempotencyKey = null;
+
+        if (factory.idempotentCallable()) {
+            idempotencyKey = (factory instanceof IdempotencyKeyProvider
+                    ? ((IdempotencyKeyProvider) factory).getIdempotencyKey()
+                    : null);
+
+            if (idempotencyKey == null || idempotencyKey.key() == null ||
+                    idempotencyKey.key().isBlank()) {
+                throw new IllegalArgumentException("idempotencyKey cannot be null.");
+            }
         }
 
         resetCircuits();
 
-        logger.info("Attempting the put operation on the quorum...");
+        logger.info(MessageFormat.format("Attempting the {0} operation on the quorum...", factory.operationName()));
         failIfQuorumIsBusy(idempotencyKey);
 
-        ExecutorCompletionService<Boolean> opCompletionService = new ExecutorCompletionService<>(quorumExecutorService);
+        ExecutorCompletionService<T> opCompletionService = new ExecutorCompletionService<>(quorumExecutorService);
 
         long deadline = System.nanoTime() + QUORUM_TIMOUT_NANOS;
         boolean quorumReached = false;
 
-        List<Future<Boolean>> putFutures = nodes.stream().map(decoratedNode -> opCompletionService.submit(() -> {
-            decoratedNode.put(idempotencyKey, key, value);
-            return true;
-        })).collect(Collectors.toList());
+        List<Future<T>> opFutures = nodes.stream()
+                .map(decoratedNode -> opCompletionService.submit(() -> factory.newStoreCallable(decoratedNode).call()))
+                .collect(Collectors.toList());
 
         try {
             int successCount = 0;
@@ -146,7 +208,7 @@ public final class AppendOnlyLogStoreClient implements LogStoreClient, Closeable
 
             while (successCount < quorumSize && (poolSize - failureCount) >= quorumSize
                     && (successCount + failureCount + unknownStateErrors) < poolSize) {
-                Future<Boolean> futureOp = opCompletionService.poll(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+                Future<T> futureOp = opCompletionService.poll(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
 
                 if (futureOp == null) {
                     throw new OperationStateUnknownException(idempotencyKey,
@@ -179,11 +241,13 @@ public final class AppendOnlyLogStoreClient implements LogStoreClient, Closeable
             }
 
             if (successCount < quorumSize) {
-                logger.error("The put operation failed, did not get the confirmation from the quorum");
+                logger.error(
+                        MessageFormat.format("The {0} operation failed, did not get the confirmation from the quorum",
+                                factory.operationName()));
 
                 if (unknownStateErrors > 0) {
                     throw new OperationStateUnknownException(idempotencyKey,
-                            "Unable to determine the state of the put operation", causes);
+                            "Unable to determine the state of the " + factory.operationName() + " operation", causes);
                 }
 
                 if (successCount == 0 && openCircuitErrors == poolSize) {
@@ -194,78 +258,69 @@ public final class AppendOnlyLogStoreClient implements LogStoreClient, Closeable
             }
 
             quorumReached = true;
-            logger.info(" put operation on the quorum was successful");
+            logger.info(MessageFormat.format(" {0} operation on the quorum was successful", factory.operationName()));
+
+            return opFutures;
 
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new OperationStateUnknownException(idempotencyKey, e);
         } finally {
             if (!quorumReached) {
-                putFutures.forEach(future -> future.cancel(true));
+                opFutures.forEach(future -> future.cancel(true));
             }
         }
     }
 
-    @Override
-    public String get(String key) throws IOException {
-        final List<String> valueVersions = Collections.synchronizedList(new ArrayList<>(3));
-        CountDownLatch quorumLatch = new CountDownLatch(poolSize - 1);
+    private StoreCallableFactory<Long> newCallablePutFactory(IdempotencyKey idempotencyKey, String key, String value) {
+        StoreCallableFactory<Long> factory = new StoreCallableFactory<Long>() {
+            @Override
+            public String operationName() {
+                return "put";
+            }
 
-        nodes.stream().forEach(store -> {
-            quorumExecutorService.submit(() -> {
-                try {
-                    valueVersions.add(store.get(key));
-                    quorumLatch.countDown();
-                } catch (IOException e) {
-                    logger.error("An error occurred while retrieving data: " + e.getMessage(), e);
-                }
-            });
-        });
+            @Override
+            public boolean idempotentCallable() {
+                return true;
+            }
 
-        try {
-            quorumLatch.await(5, TimeUnit.SECONDS);
-        } catch (InterruptedException e) {
-            logger.error("Quorum read latch interrupted.", e);
-        }
+            @Override
+            public IdempotencyKey getIdempotencyKey() {
+                return idempotencyKey;
+            }
 
-        if (quorumLatch.getCount() > 0) {
-            throw new IOException("Error retrieving data.");
-        }
+            @Override
+            public StoreCallable<Long> newStoreCallable(ResilientNode node) {
+                return new CallablePut(idempotencyKey) {
+                    @Override
+                    public Long call() throws Exception {
+                        return node.put(idempotencyKey, key, value);
+                    }
+                };
+            }
+        };
 
-        return valueVersions.get(0);
+        return factory;
     }
 
-    @Override
-    public void close() throws IOException {
-        quorumExecutorService.shutdown();
-        
-        try {
-            if (!quorumExecutorService.awaitTermination(QUORUM_TIMOUT_NANOS, TimeUnit.NANOSECONDS)) {
-                logger.warn("Node tasks were still running even after await; interrupting");
-                quorumExecutorService.shutdownNow();
+    private StoreCallableFactory<String> newCallableGetFactory(String key) {
+        StoreCallableFactory<String> factory = new StoreCallableFactory<String>() {
+            @Override
+            public String operationName() {
+                return "get";
             }
-        } catch (InterruptedException e) {
-            quorumExecutorService.shutdownNow();
-            Thread.currentThread().interrupt();
-        }
 
-        nodes.forEach(store -> {
-            try {
-                store.close();
-            } catch (IOException e) {
-                logger.error("An error occurred while closing the store: " + e.getMessage(), e);
+            @Override
+            public StoreCallable<String> newStoreCallable(ResilientNode node) {
+                return new CallableGet() {
+                    @Override
+                    public String call() throws Exception {
+                        return node.get(key);
+                    }
+                };
             }
-        });
-    }
-
-    boolean allCircuitsInState(ResilientNode.State state) {
-        for (ResilientNode node : nodes) {
-            if (!node.getCircuitState().equals(state)) {
-                return false;
-            }
-        }
-
-        return true;
+        };
+        return factory;
     }
 
     private void resetCircuits() {
@@ -281,20 +336,11 @@ public final class AppendOnlyLogStoreClient implements LogStoreClient, Closeable
         }
     }
 
-    private boolean succeededOperation(Future<Boolean> future) {
-        Boolean state = null;
-
-        try {
-            state = future.get();
-        } catch (InterruptedException | ExecutionException e) {
-            return false;
-        }
-
-        return state;
-    }
-
-    void internalWaitUntilStateSwitchThreshold() {
-        nodes.forEach(node -> node.internalTickLastTrippedBackwardsBy(9));
+    private boolean succeededOperation(Future<?> future) {
+        return switch (future.state()) {
+            case SUCCESS -> true;
+            default -> false;
+        };
     }
 
     private ExecutorService createPoolExecutorService() {
@@ -317,6 +363,61 @@ public final class AppendOnlyLogStoreClient implements LogStoreClient, Closeable
             if (causes != null) {
                 causes.forEach(this::addSuppressed);
             }
+        }
+
+    }
+
+    static interface IdempotencyKeyProvider {
+
+        default IdempotencyKey getIdempotencyKey() {
+            return null;
+        }
+
+    }
+
+    static interface StoreCallableFactory<T> extends IdempotencyKeyProvider {
+
+        default boolean idempotentCallable() {
+            return false;
+        }
+
+        String operationName();
+
+        StoreCallable<T> newStoreCallable(ResilientNode node);
+
+    }
+
+    static interface StoreCallable<T> extends Callable<T> {
+
+        String name();
+
+    }
+
+    static abstract class CallableGet implements StoreCallable<String> {
+
+        @Override
+        public String name() {
+            return "get";
+        }
+
+    }
+
+    static abstract class CallablePut implements IdempotencyKeyProvider, StoreCallable<Long> {
+
+        private final IdempotencyKey idempotencyKey;
+
+        CallablePut(IdempotencyKey idempotencyKey) {
+            this.idempotencyKey = idempotencyKey;
+        }
+
+        @Override
+        public String name() {
+            return "put";
+        }
+
+        @Override
+        public IdempotencyKey getIdempotencyKey() {
+            return idempotencyKey;
         }
 
     }
@@ -403,19 +504,33 @@ public final class AppendOnlyLogStoreClient implements LogStoreClient, Closeable
          * @throws CircuitOpenException
          * @throws IOException
          */
-        public void put(IdempotencyKey idempotencyKey, String key, String value)
+        public Long put(IdempotencyKey idempotencyKey, String key, String value)
                 throws CircuitOpenException, IOException {
             logger.info(" performing put on " + node.id() + "...");
 
-            switch (currentState.get().state()) {
-                case Open, Probing -> throw new CircuitOpenException(node);
-                case HalfOpen -> probeOnce(idempotencyKey, key, value);
-                case Closed -> putWithRetries(idempotencyKey, key, value);
-            }
+            StoreCallable<Long> callablePut = new AppendOnlyLogStoreClient.CallablePut(idempotencyKey) {
+
+                @Override
+                public Long call() throws Exception {
+                    return node.put(idempotencyKey, key, value);
+                }
+
+            };
+
+            return doOperation(callablePut);
         }
 
-        public String get(String key) throws IOException {
-            return node.get(key);
+        public String get(String key) throws CircuitOpenException, IOException {
+            logger.info(" performing get on " + node.id() + "...");
+
+            StoreCallable<String> callableGet = new AppendOnlyLogStoreClient.CallableGet() {
+                @Override
+                public String call() throws Exception {
+                    return node.get(key);
+                }
+            };
+
+            return doOperation(callableGet);
         }
 
         public void close() throws IOException {
@@ -434,35 +549,6 @@ public final class AppendOnlyLogStoreClient implements LogStoreClient, Closeable
             return currentState.get().state();
         }
 
-        private void probeOnce(IdempotencyKey idempotencyKey, String key, String value)
-                throws CircuitOpenException, IOException {
-
-            if (!transitionState(State.HalfOpen, State.Probing)) {
-                logger.error(node.id() + " could not be probed, some other thread has already started the probing");
-                throw new CircuitOpenException(node);
-            }
-
-            boolean succeeded = false;
-
-            try {
-                putWithTimeout(idempotencyKey, key, value);
-                succeeded = true;
-            } catch (InterruptedException | TimeoutException e) {
-                throw new OperationStateUnknownException(idempotencyKey,
-                        "Couldn't determine the result of the slow put task.", e);
-            } catch (IllegalArgumentException | IllegalStateException e) {
-                succeeded = true;
-                throw e;
-            } catch (IOException e) {
-                throw e;
-            } catch (RuntimeException e) {
-                throw new IOException(e);
-            } finally {
-                transitionState(State.Probing, succeeded ? State.Closed : State.Open);
-            }
-
-        }
-
         private void resetCircuit() {
             CurrentState cState = currentState.get();
             boolean timeLapsed = (System.nanoTime() - cState.openedAt()) >= RESET_TIME_INTERVAL_NANOS;
@@ -475,8 +561,49 @@ public final class AppendOnlyLogStoreClient implements LogStoreClient, Closeable
             }
         }
 
-        private void putWithRetries(IdempotencyKey idempotencyKey, String key, String value)
-                throws CircuitOpenException, IOException {
+        private <T> T doOperation(StoreCallable<T> callable) throws CircuitOpenException, IOException {
+            return switch (currentState.get().state()) {
+                case Open, Probing -> throw new CircuitOpenException(node);
+                case HalfOpen -> doProbeOnce(callable);
+                case Closed -> doWithRetries(callable);
+            };
+        }
+
+        private <T> T doProbeOnce(StoreCallable<T> callable) throws CircuitOpenException, IOException {
+            if (!transitionState(State.HalfOpen, State.Probing)) {
+                logger.error(node.id() + " could not be probed, some other thread has already started the probing");
+                throw new CircuitOpenException(node);
+            }
+
+            T result = null;
+            boolean succeeded = false;
+
+            IdempotencyKey idempotencyKey = (callable instanceof IdempotencyKeyProvider
+                    ? ((IdempotencyKeyProvider) callable).getIdempotencyKey()
+                    : null);
+
+            try {
+                result = doWithTimeout(callable);
+                succeeded = true;
+
+                return result;
+            } catch (InterruptedException | TimeoutException e) {
+                throw new OperationStateUnknownException(idempotencyKey,
+                        "Couldn't determine the result of the slow " + callable.name() + " task.", e);
+            } catch (IllegalArgumentException | IllegalStateException e) {
+                succeeded = true;
+                throw e;
+            } catch (IOException e) {
+                throw e;
+            } catch (RuntimeException e) {
+                throw new IOException(e);
+            } finally {
+                transitionState(State.Probing, succeeded ? State.Closed : State.Open);
+            }
+        }
+
+        private <T> T doWithRetries(StoreCallable<T> callable) throws CircuitOpenException, IOException {
+            T result = null;
 
             int unknowStateErrors = 0;
             int attempts = 0;
@@ -486,10 +613,15 @@ public final class AppendOnlyLogStoreClient implements LogStoreClient, Closeable
             List<Throwable> opExceptions = new ArrayList<>();
             AtomicInteger failures = currentState.get().failures();
 
+            IdempotencyKey idempotencyKey = (callable instanceof IdempotencyKeyProvider)
+                    ? ((IdempotencyKeyProvider) callable).getIdempotencyKey()
+                    : null;
+
             do {
                 try {
                     if (Thread.currentThread().isInterrupted()) {
-                        opExceptions.add(new InterruptedException("  put on node " + node.id() + " was interrupted"));
+                        opExceptions.add(new InterruptedException(
+                                "  " + callable.name() + " on node " + node.id() + " was interrupted"));
                         break;
                     }
 
@@ -502,7 +634,7 @@ public final class AppendOnlyLogStoreClient implements LogStoreClient, Closeable
                         break;
                     }
 
-                    putWithTimeout(idempotencyKey, key, value);
+                    result = doWithTimeout(callable);
 
                     successful = true;
                     failures.set(0);
@@ -512,10 +644,11 @@ public final class AppendOnlyLogStoreClient implements LogStoreClient, Closeable
                     Thread.currentThread().interrupt();
 
                     throw new OperationStateUnknownException(idempotencyKey,
-                            "  put operation interrupted on node " + node.id(), ie);
+                            "  " + callable.name() + " operation interrupted on node " + node.id(), ie);
                 } catch (TimeoutException | IOException e) {
                     if (failures.incrementAndGet() >= CIRCUIT_TRIP_THRESHOLD) {
-                        logger.error("  put operation failed on node " + node.id() + ", opening its circuit");
+                        logger.error("  " + callable.name() + " operation failed on node " + node.id()
+                                + ", opening its circuit");
                         transitionState(State.Closed, State.Open);
                     }
 
@@ -531,30 +664,33 @@ public final class AppendOnlyLogStoreClient implements LogStoreClient, Closeable
                     }
                 } catch (CircuitOpenException | IllegalArgumentException | IllegalStateException e) {
                     throw e;
-
-                } catch (RuntimeException e) {
+                } catch (Exception e) {
                     transitionState(State.Closed, State.Open);
 
                     throw new OperationStateUnknownException(idempotencyKey,
-                            "Could not detemine the state of the put operation on node " + node.id(), e);
+                            "Could not detemine the state of the " + callable.name() + " operation on node "
+                                    + node.id(),
+                            e);
                 }
             } while (attempts < MAX_RETRIES);
 
             if (!successful) {
                 if (unknowStateErrors > 0) {
                     throw new OperationStateUnknownException(idempotencyKey,
-                            "Could not detemine the state of the put operation on node " + node.id(), opExceptions);
+                            "Could not detemine the state of the " + callable.name() + " operation on node "
+                                    + node.id(),
+                            opExceptions);
                 }
 
-                String err = "put operation on " + node.id() + " failed";
+                String err = callable.name() + " operation on " + node.id() + " failed";
                 throw new OperationRuntimeException(node, err, opExceptions);
             }
+
+            return result;
         }
 
-        long putWithTimeout(IdempotencyKey idempotencyKey,
-                String key, String value) throws IOException, TimeoutException, InterruptedException {
-
-            Future<Long> opFuture = putExecutor.submit(() -> node.put(idempotencyKey, key, value));
+        <T> T doWithTimeout(StoreCallable<T> callable) throws IOException, TimeoutException, InterruptedException {
+            Future<T> opFuture = putExecutor.submit(() -> callable.call());
 
             try {
                 return opFuture.get(PUT_TASK_TIMEOUT_NANOS, TimeUnit.NANOSECONDS);
@@ -565,7 +701,7 @@ public final class AppendOnlyLogStoreClient implements LogStoreClient, Closeable
 
                 throw e;
             } catch (TimeoutException e) {
-                logger.warn(" timeout in node " + node.id() + "'s put");
+                logger.warn(" timeout in node " + node.id() + "'s " + callable.name());
 
                 opFuture.cancel(true);
                 throw e;

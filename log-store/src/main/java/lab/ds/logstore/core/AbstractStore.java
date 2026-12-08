@@ -4,7 +4,7 @@ import java.io.IOException;
 import java.util.Arrays;
 
 public abstract class AbstractStore implements Store {
-    
+
     public long put(IdempotencyKey idempotencyKey, String key, String value) throws IOException {
         throw new UnsupportedOperationException();
     }
@@ -16,7 +16,7 @@ public abstract class AbstractStore implements Store {
      */
     public OperationBenchmark[] benchmarkOperations() throws IOException {
         return new OperationBenchmark[] { benchmarkWriteOperations(),
-            benchmarkReadOperations() };      
+                benchmarkReadOperations() };
     }
 
     private OperationBenchmark benchmarkReadOperations() throws IOException {
@@ -47,8 +47,11 @@ public abstract class AbstractStore implements Store {
         int median = readMeasurements.length / 2;
         int nintyNineth = (int) (readMeasurements.length * 0.99);
 
+        System.out.println("Read operation latency distribution:");
+        printHistogram(readMeasurements);
+
         return new OperationBenchmark(readMeasurements[median],
-            readMeasurements[nintyNineth]);
+                readMeasurements[nintyNineth]);
     }
 
     private OperationBenchmark benchmarkWriteOperations() throws IOException {
@@ -76,8 +79,17 @@ public abstract class AbstractStore implements Store {
         int median = writeMeasurements.length / 2;
         int nintyNineth = (int) (writeMeasurements.length * 0.99);
 
+        System.out.println("Write operation latency distribution:");
+        printHistogram(writeMeasurements);
+
         return new OperationBenchmark(writeMeasurements[median],
-            writeMeasurements[nintyNineth]);
+                writeMeasurements[nintyNineth]);
+    }
+
+    private void printHistogram(long[] measurements) {
+        Histogram histogram = new Histogram(
+                Arrays.stream(measurements).mapToDouble(m -> m).toArray(), "ns");
+        histogram.printSummary();
     }
 
 }

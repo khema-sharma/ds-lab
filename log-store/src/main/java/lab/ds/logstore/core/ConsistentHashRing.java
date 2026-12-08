@@ -18,7 +18,7 @@ public final class ConsistentHashRing {
     private final TreeMap<String, String> ring;
 
     public ConsistentHashRing(int numberOfVirtualNodes) {
-        if (numberOfVirtualNodes == 0) {
+        if (numberOfVirtualNodes <= 0) {
             throw new IllegalArgumentException("numberOfVirtualNodes must be atleast 1.");
         }
 
