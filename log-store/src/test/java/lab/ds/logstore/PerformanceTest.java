@@ -40,7 +40,7 @@ public class PerformanceTest {
         Histogram readHistogram = new Histogram(latencies, "ns");
         readHistogram.printSummary();
 
-        assertTrue(() -> readHistogram.getP99() < TimeUnit.MILLISECONDS.toNanos(10));
+        assertTrue(() -> readHistogram.getP99() < TimeUnit.MICROSECONDS.toNanos(850));
     }
 
     @Test
@@ -72,7 +72,7 @@ public class PerformanceTest {
         Histogram writeHistogram = new Histogram(latencies, "ns");
         writeHistogram.printSummary();
         
-        assertTrue(() -> writeHistogram.getP99() < TimeUnit.MILLISECONDS.toNanos(10));
+        assertTrue(() -> writeHistogram.getP99() < TimeUnit.MICROSECONDS.toNanos(450));
     }
 
 }
