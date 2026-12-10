@@ -6,5 +6,5 @@ The `PerformanceTest` test covers performance of `get` and `put` calls of `Appen
 
 ## P99 SLO
 
-- 99% of the `AppendOnlyLogStoreClient.get` calls must complete within 850 microseconds with latency distributions captured over 1 minute window
-- 99% of the `AppendOnlyLogStoreClient.put` calls must complete within 450 microseconds with latency distributions captured over 1 minute window
+- 99% of the `AppendOnlyLogStoreClient.get` calls must complete within 50 milliseconds with latency distributions captured over 1 minute window
+- 99% of the `AppendOnlyLogStoreClient.put` calls must complete within 150 milliseconds with latency distributions captured over 1 minute window

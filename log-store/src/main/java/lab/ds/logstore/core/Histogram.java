@@ -54,6 +54,10 @@ public final class Histogram {
         return dataset[(int) (dataset.length * 0.999)];
     }
 
+    public double getPMax() {
+        return dataset[dataset.length - 1];
+    }
+
     public void printSummary() {
         System.out.println();
 
@@ -75,8 +79,8 @@ public final class Histogram {
         System.out.println();
 
         printHeading("Percentiles");
-        printFields(new String[] { "p50", "p99", "p999" },
-                new String[] { getP50() + " " + unit, getP99() + " " + unit, getP999() + " " + unit });
+        printFields(new String[] { "p50", "p99", "p999", "pmax" }, new String[] { getP50() + " " + unit,
+                getP99() + " " + unit, getP999() + " " + unit, getPMax() + " " + unit });
 
         System.out.println();
 
