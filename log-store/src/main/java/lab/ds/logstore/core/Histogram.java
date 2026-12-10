@@ -85,8 +85,8 @@ public final class Histogram {
         long rmin = 0, rmax = 0;
 
         for (int i = 0; i < noOfBins; i++) {
-            rmin = (int) Math.pow(2, i);
-            rmax = (int) Math.pow(2, i + 1);
+            rmin = (long) Math.pow(2, i - 1);
+            rmax = (long) Math.pow(2, i);
 
             Long count = distributionMap.get(rmax);
 
@@ -105,7 +105,7 @@ public final class Histogram {
         min = Arrays.stream(dataset).min().getAsDouble();
         max = Arrays.stream(dataset).max().getAsDouble();
 
-        noOfBins = (int) log2(max) + 1;
+        noOfBins = (int) log2(max) + 2;
 
         for (int i = 0; i < dataset.length; i++) {
             distributionMap.compute(getBinIndex(dataset[i]), (k, v) -> (v == null ? 1L : ++v));
@@ -125,7 +125,7 @@ public final class Histogram {
     }
 
     public static void main(String[] args) {
-        Histogram histogram = new Histogram(new double[] { 18, 3, 21, 18, 4, 8, 18, 7, 2, 18 }, "ms");
+        Histogram histogram = new Histogram(new double[] { 18, 3, 21, 1, 4, 8, 18, 7, 2, 18 }, "ms");
         histogram.printSummary();
     }
 
