@@ -8,7 +8,7 @@ public record UnpublishedOutboxEntry(long id, long offset) {
 
     static int BYTES = (Long.BYTES * 2);
 
-    public static UnpublishedOutboxEntry createFromInput(DataInput input) throws IOException {
+    static UnpublishedOutboxEntry createFromInput(DataInput input) throws IOException {
         return new UnpublishedOutboxEntry(input.readLong(), input.readLong());
     }
 

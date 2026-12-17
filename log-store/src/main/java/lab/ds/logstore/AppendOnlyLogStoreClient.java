@@ -22,6 +22,13 @@ import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.Parameters;
+import io.swagger.v3.oas.annotations.enums.ParameterIn;
+import jakarta.ws.rs.GET;
+import jakarta.ws.rs.POST;
+import jakarta.ws.rs.Path;
 import lab.ds.logstore.core.IdempotencyKey;
 
 /**
@@ -46,6 +53,7 @@ import lab.ds.logstore.core.IdempotencyKey;
  * callers can retry the operation with same key.
  * 
  */
+@Path("/store")
 public final class AppendOnlyLogStoreClient implements LogStoreClient, Closeable {
 
     private static final Logger logger = LoggerFactory.getLogger(AppendOnlyLogStoreClient.class.getSimpleName());
@@ -101,25 +109,48 @@ public final class AppendOnlyLogStoreClient implements LogStoreClient, Closeable
     }
 
     /**
-     * Generates an idempotency key and calls
-     * {@link #put(IdempotencyKey, String, String)}.
+     * (non-Javadoc)
      * 
-     * @param key   Key to be used to fetch the data
-     * @param value Value to be saved in the store
-     * 
+     * @see lab.ds.logstore.LogStoreClient#put(java.lang.String, java.lang.String)
      */
+    @POST
+    @Path("/put")
+    @Operation(summary = "Performs a put operation on the quorum.", description = "Puts the given key-value pair on the nodes participating in the quorum. A call succeeds only when all nodes in the quorum confirm a successful save. In case of any transient failure, such as a node being busy, the API throws RetryableStoreException with an idempotency key. In such case the caller must call put method which takes idempotency key which ensures that duplicate key-value pair does not get inserted again. In case of any issues with the method parameters the method throws IllegalArgumentException.")
+    @Parameters({
+            @Parameter(name = "key", in = ParameterIn.QUERY, allowEmptyValue = false, description = "Key which must be associated with the value", required = true),
+            @Parameter(name = "value", in = ParameterIn.QUERY, allowEmptyValue = false, description = "Value to be stored", required = true)
+    })
     @Override
     public void put(String key, String value) throws RetryableStoreException {
         put(new IdempotencyKey(UUID.randomUUID().toString()), key, value);
     }
 
+    /**
+     * (non-Javadoc)
+     * 
+     * @see lab.ds.logstore.LogStoreClient#put(lab.ds.logstore.core.IdempotencyKey,
+     *      java.lang.String, java.lang.String)
+     */
+    @POST
+    @Path("/idempotency-put")
+    @Operation(summary = "Performs an idempotency put operation on the quorum.", description = "Nodes participating in the quorum ensure that a duplicate record is not inserted if previous put operation with same idempotency key had succeeded.")
+    @Parameters({
+            @Parameter(name = "idempotency-key", in = ParameterIn.QUERY, allowEmptyValue = false, description = "Idempotency key"),
+            @Parameter(name = "key", in = ParameterIn.QUERY, allowEmptyValue = false, description = "Key which must be associated with the value", required = true),
+            @Parameter(name = "value", in = ParameterIn.QUERY, allowEmptyValue = false, description = "Value to be stored", required = true)
+    })
     @Override
     public void put(IdempotencyKey idempotencyKey, String key, String value) throws RetryableStoreException {
         doQuorumOperation(newCallablePutFactory(idempotencyKey, key, value));
     }
 
+    @GET
+    @Operation(summary = "Get the value associated with the given key", description = "Fetches the value from the nodes participating in the quorum and returns the first value. Returns `null` if key is not present in the nodes participating in the quorum.")
+    @Parameters({
+            @Parameter(name = "key", in = ParameterIn.QUERY, description = "Key whose associated value must be fetched")
+    })
     @Override
-    public String get(String key) throws IOException {
+    public String get(String key) throws RetryableStoreException {
         if (key == null || key.isBlank()) {
             throw new IllegalArgumentException("key cannot be blank.");
         }

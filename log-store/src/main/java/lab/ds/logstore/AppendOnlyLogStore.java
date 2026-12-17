@@ -76,6 +76,7 @@ public class AppendOnlyLogStore extends AbstractStore implements Closeable {
     private OutboxStore outboxStore;
 
     private final Map<String, Long> indexes;
+
     private long lastOffset;
 
     private volatile LogStoreRole role;
@@ -153,6 +154,7 @@ public class AppendOnlyLogStore extends AbstractStore implements Closeable {
                 MAX_PUT_TASK_EXPIRY_SEC, TimeUnit.SECONDS);
 
         lastOffset = 0;
+
         buildIndexes();
 
         logger.info("Created store at: " + store.getAbsolutePath());
@@ -473,6 +475,14 @@ public class AppendOnlyLogStore extends AbstractStore implements Closeable {
         }
     }
 
+    void internalCloseOutbox() {
+        try {
+            outboxStore.close();
+        } catch (IOException e) {
+            logger.error("Error occurred while closing outbox store.", e);
+        }
+    }
+
     private boolean idempotentPutExpired(IdempotencyKey key, PutOperation putOp, Set<String> cleanedUpKeys) {
         if (putOp.state().equals(PutOperationState.Running)) {
             return false;
@@ -552,12 +562,19 @@ public class AppendOnlyLogStore extends AbstractStore implements Closeable {
 
     private void buildIndexes() {
         try {
+            long lastPublishedOffset = outboxStore.getLastPublishedCdcOffset();
+            
             storeReader
                     .readCompletedLogEntries()
                     .stream()
-                    .forEach(entrySet -> {
-                        lastOffset = entrySet.offset();
-                        indexes.put(((DataEntry) entrySet.entry()).record().key(), lastOffset);
+                    .forEach(entryTuple -> {
+                        lastOffset = entryTuple.dataEntrySet().offset();
+                        
+                        if (lastPublishedOffset > 0 && entryTuple.cdcEntrySet().offset() > lastPublishedOffset) {
+                            outboxStore.recordInserted(entryTuple.cdcEntrySet());
+                        }
+
+                        indexes.put(((DataEntry) entryTuple.dataEntrySet().entry()).record().key(), lastOffset);
                     });
         } catch (IOException e) {
             logger.error("Error whilst indexing: " + e.getMessage());
@@ -692,7 +709,7 @@ public class AppendOnlyLogStore extends AbstractStore implements Closeable {
             return storeInput.getEntryAt(offset);
         }
 
-        List<LogStoreEntrySet> readCompletedLogEntries() throws IOException {
+        List<LogStoreTuple> readCompletedLogEntries() throws IOException {
             return storeInput.getCompleteLogEntries();
         }
 

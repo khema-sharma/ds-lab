@@ -51,6 +51,11 @@
         <artifactId>logback-classic</artifactId>
         <version>1.5.6</version>
       </dependency>
+      <dependency>
+        <groupId>io.swagger.core.v3</groupId>
+        <artifactId>swagger-annotations</artifactId>
+        <version>2.2.56</version>
+      </dependency>
     </dependencies>
   </dependencyManagement>
   <dependencies>
@@ -67,6 +72,15 @@
       <groupId>ch.qos.logback</groupId>
       <artifactId>logback-classic</artifactId>
     </dependency>
+      <dependency>
+        <groupId>io.swagger.core.v3</groupId>
+        <artifactId>swagger-annotations</artifactId>
+      </dependency>
+      <dependency>
+        <groupId>jakarta.ws.rs</groupId>
+        <artifactId>jakarta.ws.rs-api</artifactId>
+        <version>3.1.0</version>
+      </dependency>
   </dependencies>
   <build>
     <pluginManagement>
@@ -80,6 +94,35 @@
             <source>21</source>
             <target>21</target>
           </configuration>
+        </plugin>
+        <plugin>
+          <groupId>io.swagger.core.v3</groupId>
+          <artifactId>swagger-maven-plugin-jakarta</artifactId>
+          <version>2.2.56</version>
+            <dependencies>
+              <dependency>
+                <groupId>jakarta.ws.rs</groupId>
+                <artifactId>jakarta.ws.rs-api</artifactId>
+                <version>3.1.0</version>
+              </dependency>
+            </dependencies>
+          <configuration>
+            <outputFileName>openapi</outputFileName>
+            <outputFormat>YAML</outputFormat>            <!-- or JSON -->
+            <outputPath>${project.basedir}/src/main/resources</outputPath>
+            <prettyPrint>true</prettyPrint>
+            <resourceClasses>
+              <resourceClass>lab.ds.logstore.AppendOnlyLogStoreClient</resourceClass>
+            </resourceClasses>
+          </configuration>
+          <executions>
+            <execution>
+              <phase>compile</phase>
+              <goals>
+                <goal>resolve</goal>
+              </goals>
+            </execution>
+          </executions>
         </plugin>
       </plugins>
     </pluginManagement>

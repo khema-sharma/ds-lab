@@ -1,7 +1,5 @@
 package lab.ds.logstore;
 
-import java.io.IOException;
-
 import lab.ds.logstore.core.IdempotencyKey;
 import lab.ds.logstore.core.Store;
 
@@ -12,9 +10,17 @@ import lab.ds.logstore.core.Store;
 public interface LogStoreClient {
 
     /**
+     * Generates an idempotency key and calls
+     * {@link #put(IdempotencyKey, String, String)}.
      * 
-     * @param key
-     * @param value
+     * @param key   Key with which the value must be associated
+     * @param value Value to be saved in the store
+     * 
+     * @throws IllegalArgumentException when key is blank
+     * @throws RetryableStoreException  for all failures which can be retied again
+     *                                  with the idempotency key provided in the
+     *                                  exception
+     * 
      */
     public void put(String key, String value) throws RetryableStoreException;
 
@@ -31,17 +37,25 @@ public interface LogStoreClient {
      * If the put operation fails for any reason then the caller must call this
      * method again with the same idempotency key. This ensures that the record gets
      * saved only if it was not previously saved.
-     * 
-     * @throws RetryableStoreException if there were issues in writing the
-     *                                 key-value pair
+     *
+     * @throws IllegalArgumentException when key is blank
+     * @throws RetryableStoreException  for all failures which can be retied again
+     *                                  with the idempotency key provided in the
+     *                                  exception
      */
     public void put(IdempotencyKey idempotencyKey, String key, String value) throws RetryableStoreException;
 
     /**
+     * Performs a get on the quorum and returns the first value
      * 
-     * @param key
+     * <p>
+     * Throws {@code RetryableStoreException} if it fails to read a value from the
+     * quorum. Since a get operation does not change the state of the store, an
+     * idempotency key is not associated with the exception.
+     * 
+     * @param key Key whose associated value must be fetched
      * @return
      */
-    public String get(String key) throws IOException;
+    public String get(String key) throws RetryableStoreException;
 
 }

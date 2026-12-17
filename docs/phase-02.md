@@ -8,11 +8,9 @@ The `log-store` module provides a durable key-value store: [AppendOnlyLogStore](
 
 ### Election and term
 
-A single node store is not fault-tolerant. To make a store fault-tolerant, one must be able to set up replications, and as well be able to partition the data-set between multiple stores.
+A single node store is not fault-tolerant. To make a store fault-tolerant, one must be able to set up replications, and as well be able to partition the data-set between multiple stores. Only a distributed log store can provide availability and durability guaranteed.
 
-Only a distributed log store can provide availability and durability guaranteed. Consensus forms the building block of a distributed system. The `log-store` module still lacks this.
-
-A production grade consensus system requires majority voting and timeout mechanisms to be in place.
+Consensus forms the building block of a distributed system. The `log-store` module still lacks this. A production grade consensus system requires majority voting and timeout mechanisms to be in place.
 
 ### Manual election and fecing term
 

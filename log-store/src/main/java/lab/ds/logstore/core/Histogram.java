@@ -70,7 +70,7 @@ public final class Histogram {
         }
 
         printField("Dataset", MessageFormat.format("[{0}]", items));
-        printField("Size", Integer.toString(dataset.length));
+        printField("Size", String.format("%,d", dataset.length));
         printField("Min", String.format("%.1f", min));
         printField("Max", String.format("%.1f", max));
         printField("Range", String.format("%.1f", max - min));

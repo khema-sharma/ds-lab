@@ -44,9 +44,9 @@ public class LogStoreInput extends RandomLogStoreAccess {
         }
     }
 
-    public List<LogStoreEntrySet> getCompleteLogEntries() throws IOException {
+    public List<LogStoreTuple> getCompleteLogEntries() throws IOException {
         long lastPos = pos();
-        List<LogStoreEntrySet> allRecordEntries = new LinkedList<>();
+        List<LogStoreTuple> allRecordEntries = new LinkedList<>();
 
         while (!isEOF()) {
             long previousPos = pos();
@@ -66,7 +66,7 @@ public class LogStoreInput extends RandomLogStoreAccess {
                             break;
                         }
 
-                        allRecordEntries.add(recordEntrySet.get());
+                        allRecordEntries.add(new LogStoreTuple(recordEntrySet.get(), cdcEntrySet.get()));
                     }
                 }
             } catch (IOException e) {

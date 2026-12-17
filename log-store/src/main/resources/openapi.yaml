@@ -1,0 +1,102 @@
+openapi: 3.0.1
+paths:
+  /store:
+    get:
+      summary: Get the value associated with the given key
+      description: Fetches the value from the nodes participating in the quorum and
+        returns the first value. Returns `null` if key is not present in the nodes
+        participating in the quorum.
+      operationId: get
+      parameters:
+      - name: key
+        in: query
+        description: Key whose associated value must be fetched
+        schema:
+          type: string
+      requestBody:
+        content:
+          '*/*':
+            schema:
+              type: string
+      responses:
+        default:
+          description: default response
+          content:
+            '*/*':
+              schema:
+                type: string
+  /store/put:
+    post:
+      summary: Performs a put operation on the quorum.
+      description: "Puts the given key-value pair on the nodes participating in the\
+        \ quorum. A call succeeds only when all nodes in the quorum confirm a successful\
+        \ save. In case of any transient failure, such as a node being busy, the API\
+        \ throws RetryableStoreException with an idempotency key. In such case the\
+        \ caller must call put method which takes idempotency key which ensures that\
+        \ duplicate key-value pair does not get inserted again. In case of any issues\
+        \ with the method parameters the method throws IllegalArgumentException."
+      operationId: put
+      parameters:
+      - name: key
+        in: query
+        description: Key which must be associated with the value
+        required: true
+        schema:
+          type: string
+      - name: value
+        in: query
+        description: Value to be stored
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          '*/*':
+            schema:
+              type: string
+      responses:
+        default:
+          description: default response
+          content:
+            '*/*': {}
+  /store/idempotency-put:
+    post:
+      summary: Performs an idempotency put operation on the quorum.
+      description: Nodes participating in the quorum ensure that a duplicate record
+        is not inserted if previous put operation with same idempotency key had succeeded.
+      operationId: put_1
+      parameters:
+      - name: idempotency-key
+        in: query
+        description: Idempotency key
+        schema:
+          type: string
+      - name: key
+        in: query
+        description: Key which must be associated with the value
+        required: true
+        schema:
+          type: string
+      - name: value
+        in: query
+        description: Value to be stored
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          '*/*':
+            schema:
+              $ref: "#/components/schemas/IdempotencyKey"
+      responses:
+        default:
+          description: default response
+          content:
+            '*/*': {}
+components:
+  schemas:
+    IdempotencyKey:
+      type: object
+      properties:
+        key:
+          type: string

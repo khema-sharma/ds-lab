@@ -113,7 +113,7 @@ public class OutboxServiceTest {
             // Batch against stream for maintaining rolling counter.
             //
             // We count number of write operations per key as and when a record is saved.
-            // This test case registers a listener for then events happening in the store.
+            // This test case registers a listener for the events happening in the store.
             // Counter gets updated when the insert event is published by the store. It
             // maintains one counter per key.
             //
@@ -153,6 +153,41 @@ public class OutboxServiceTest {
 
             assertEquals(2, rollingCounters.get("key-1").get());
             assertEquals(1, rollingCounters.get("key-2").get());
+        }
+    }
+
+    @Test
+    public void acceptsReconsiledOutboxStore() throws IOException, StoreInitializationException {
+        String storePath = null;
+        AtomicInteger counter = new AtomicInteger();
+
+        try (AppendOnlyLogStore store = new AppendOnlyLogStore()) {
+            storePath = store.getPath();
+
+            store.registerOutboxListener(event -> {
+                counter.incrementAndGet();
+                return null;
+            });
+
+            store.put("key-1", "value-1");
+            store.publishOutboxEntries();
+
+            assertEquals(1, counter.get());
+
+            store.internalCloseOutbox();
+
+            store.put("key-2", "value-2");
+        }
+
+        try (AppendOnlyLogStore store = new AppendOnlyLogStore(storePath)) {
+            store.registerOutboxListener(event -> {
+                counter.incrementAndGet();
+                return null;
+            });
+
+            store.publishOutboxEntries();
+
+            assertEquals(2, counter.get());
         }
     }
 
